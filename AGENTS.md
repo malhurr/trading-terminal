@@ -37,6 +37,12 @@ mode on, which masks amounts but not addresses — check images before adding th
 **Do not vendor TradingView's Advanced Charts.** `public/static/charting_library/` and
 `public/static/datafeeds/` are gitignored because the licence forbids redistribution.
 
+## MCP servers
+
+`.mcp.json` registers the UltraPoint slide-generation server (`https://mcp.ultrapoint.ai`)
+for Claude Code. It reads the key from `ULTRAPOINT_API_KEY` in the environment that
+launches Claude Code — export it in your shell; the file never holds a key.
+
 ## Where the logic lives
 
 | File | Why you would open it |

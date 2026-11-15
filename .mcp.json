@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ultrapoint": {
+      "type": "http",
+      "url": "https://mcp.ultrapoint.ai",
+      "headers": {
+        "Authorization": "Bearer ${ULTRAPOINT_API_KEY}"
+      }
+    }
+  }
+}
