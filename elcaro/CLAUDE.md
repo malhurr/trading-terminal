@@ -135,6 +135,8 @@ Cog on the script → Inputs → pick the **named plot**, not `close`:
 
 Optional: "Legs A" (e.g. `-3,58,-24`) and "Legs start" for Elcaro path timing. If empty, the path may use flagged **FALLBACK** (average spacing of recent price pivots — not Elcaro timing). Senior timeframe default is 4H (option 1D). "Senior trail colour override" stays Auto unless he can see the real colour (Gray / Green / Red) and wants to type it. "My position" only changes EXIT vs HOLD wording.
 
+**Developer's recommended VolDiv / Trail setup (29 Nov 2026):** compatible with both scripts. The scripts never link a divergence plot; they calculate × / ▲▼ from the linked VOL, so hiding the Regular / Hidden plots under Styles does not matter. A plot hidden under Styles still appears in the Source dropdown [Likely]. Keep **Dynamic Bands** on (HighBand / LowBand) and **Standard Deviation Levels plus 2 and 3 Sigma** on (VOL +1 sigma; without it, no entries). After unticking the HSH Trail option from the video, confirm that **Trail CLEAN** is still listed as a source. Details: `READER_HOW_TO_READ.md` §1.
+
 ---
 
 ## 7. Step-by-step

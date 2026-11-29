@@ -27,6 +27,24 @@ If VOL / bands / Center Line / Trail CLEAN are still on `close`, the verdict is 
 
 VOL, divergences and Left-band events come from this **linked 1H filter**. The D and 4H panel rows show phase (and the senior trail on the senior-TF row). They do not invent a separate Daily or 4H VOL.
 
+### Developer's recommended setup (29 Nov 2026) and linking
+
+The developer's setup works with both scripts. Notes on it:
+
+- **The scripts never link a divergence plot.** They link only VOL, HighBand, LowBand, Center Line and VOL +1 sigma (HSHS VolDiv MTF), plus Trail CLEAN (HSH Trail). The × and ▲/▼ divergences are calculated inside the script from the linked VOL and real price pivots. Hiding the Regular / Hidden Bullish / Bearish plots under Styles therefore changes nothing for the scripts. The script's divergence marks may not line up exactly with VolDiv's own × marks, because the script uses its own pivot length (default 5).
+- **A plot hidden under Styles can still be linked** [Likely]: Styles only changes what is drawn, and the plot stays in the Source dropdown with its values. Check it by eye: after linking, the VOL row must show a σ number (not `σ not linked`) and the verdict must not say `inputs not linked`.
+- **Settings the scripts depend on:**
+  - **Dynamic Bands ON.** This provides HighBand and LowBand.
+  - **Standard Deviation Levels plus the 2 and 3 Sigma levels ON.** This provides VOL +1 sigma. If it is off, the +1σ value is empty, entries are blocked and the panel says so.
+  - Not used by the scripts: drawing Volume Sigma as solid plus dashed, and switching off the Multi-Timeframe trend highlight.
+- **HSH Trail:** the option to untick is shown only in the video and is not named here. After unticking it, check that **Trail CLEAN** is still in the Source dropdown. If it is gone, stop and report it.
+- **Timeframe:** the developer's reference image is 4H. For the scripts, link the VolDiv and Trail running on the chart you read for timing (usually 1H). The senior trail comes from a second HSH Trail set to 4H or 1D.
+- **What you should see** (matches the reference image):
+  - On price, the trail drawn green / red / gray.
+  - The VolDiv pane: an orange VOL line, stepped white HighBand / LowBand, dashed sigma levels, a dotted Center at 0, and × marks.
+  - The FM pane below: its scale runs into the billions. It is not price (Rule #1).
+  - In that image VOL seldom reaches the outer dashed levels. With the σ2 entry rule, expect long stretches of WAIT. That is correct.
+
 ---
 
 ## 2. The at-a-glance panel (top right)
