@@ -1,6 +1,6 @@
 # What you should SEE — Elcaro Fractal Projection
 
-A chart checklist for the current script `elcaro_fractal_projection.pine` (546 lines, Pine v6). This is a reading / alerting aid only. It places no orders and does not create TradingView alerts by itself.
+A chart checklist for the current script `elcaro_fractal_projection.pine` (587 lines, Pine v6). This is a reading / alerting aid only. It places no orders and does not create TradingView alerts by itself.
 
 **RULE #1:** the Elcaro forecast (HSH_FM) vertical scale is **not price**. The forecast is used only as signed leg lengths in bars (direction + timing). Every price on the chart (path height, boxes, trail, zones) comes from real, non-Heikin-Ashi price: last regular close, ATR, and the recent swing range. Never treat a forecast y-value, a box number, or a projected turn as a target.
 
@@ -16,7 +16,7 @@ Chart: BTCUSD.P (or your symbol), preferably **1H**, regular candles (Heikin-Ash
 
 Add these studies (do not edit or overwrite **MRM ELCARO** or any existing script):
 
-1. **HSHS_Vol_Div_MTF** on 1H — you need its plots: VOL, HighBand, LowBand, Center Line, and optionally VOL +1 sigma.
+1. **HSHS_Vol_Div_MTF** on 1H — you need its plots: VOL, HighBand, LowBand, Center Line, and VOL +1 sigma (required for entries: σ2 first, σ3 add).
 2. **HSH_Trail** on the chart timeframe — you need the plot **Trail CLEAN**.
 3. Optional second **HSH_Trail** set to the senior timeframe (4H by default, or 1D) — plot **Trail CLEAN**, for the exit flip.
 4. **Elcaro Fractal Projection** (this script), once it has been added as a **new** script. On first add it will look empty or stuck on WAIT until inputs are linked.
@@ -29,7 +29,7 @@ Add these studies (do not edit or overwrite **MRM ELCARO** or any existing scrip
 | | HighBand | → HighBand |
 | | LowBand | → LowBand |
 | | Center Line | → Center Line |
-| | VOL +1 sigma (optional) | → VOL +1σ / +1 sigma, if you want the sigma row. Info only — never a target or a size. |
+| | VOL +1 sigma (required for entries) | → VOL +1σ / +1 sigma. Gates the first entry at σ2 and the add at σ3 — never a target or a size. |
 | HSH_Trail | Trail CLEAN | HSH_Trail → Trail CLEAN |
 | | Senior-TF Trail CLEAN (optional) | 2nd HSH_Trail (4H or 1D) → Trail CLEAN. If left unlinked, the senior flip uses a price proxy and the badge says `proxy`. |
 
@@ -50,7 +50,7 @@ A correct linked setup looks like: a teal **solid** fitted-past line on recent b
 | **Trail** | `below price` (long bias), `above price (short bias)`, `GRAY (chop): stand aside`, or `not linked`. Colour of this stepped line is a **proxy** (green if price is above the trail, red if below) — not the real HSH_Trail colour. |
 | **Senior 4H** (or 1D) | Arrow plus `trail`, `proxy`, or `manual`, and `FLIP` when the senior trail has just flipped on a closed senior bar. |
 | **VOL** | `in LOWER (prepare BUY)`, `in UPPER (prepare SELL)`, `left LOWER (BUY confirm)`, `left UPPER (SELL confirm)`, `above centre` / `below centre` / `at centre`, or `not linked`. A recent centre cross adds `centre cross UP (phase bullish shift)` or `DOWN (phase bearish shift)`. |
-| **Sigma** | e.g. `-1.4 σ · sigma1 (BUY side, info)` if +1 sigma is linked; otherwise `n/a (link VOL +1 sigma)`. Information only. |
+| **Sigma** | e.g. `-2.3 σ · sigma2 (BUY side) · σ2 low reached` if +1 sigma is linked; otherwise `not linked (link VOL +1 sigma: entries need σ2)`. First entry needs σ2, the ADD box needs a later σ3; σ1 is never an entry. |
 | **Timing** | `Elcaro FM legs`, `FALLBACK (pivots)`, or `no legs set`. |
 | **Note** | Why it is WAIT / PULLBACK, or `exit = senior 4H trail flip (no stops / TP levels)`. May add `FM A/B disagree` or `HA chart: prices use regular candles`. |
 

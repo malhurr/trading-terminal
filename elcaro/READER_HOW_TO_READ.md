@@ -15,7 +15,7 @@ Same source-linking as Elcaro Fractal Projection. Cog → Inputs → pick the na
 | Group | Input | Link to |
 |---|---|---|
 | HSHS_Vol_Div_MTF (1H) | VOL, HighBand, LowBand, Center Line | those plots on HSHS_Vol_Div_MTF |
-| | VOL +1 sigma (optional) | VOL +1σ, if you want a sigma number on the VOL row. Info only. |
+| | VOL +1 sigma (required for entries) | VOL +1σ. First entry needs σ2, the add needs σ3. Without it the verdict cannot become LONG/SHORT. |
 | HSH_Trail | Trail CLEAN | HSH_Trail → Trail CLEAN |
 | | Senior-TF Trail CLEAN (optional) | a second HSH_Trail set to 4H or 1D → Trail CLEAN. If left unlinked, the senior flip uses a price proxy and the panel says `proxy`. |
 
@@ -39,7 +39,7 @@ VOL, divergences and Left-band events come from this **linked 1H filter**. The D
 | **D** | ▲/▼/– · FM or proxy · phase bullish/bearish/flat. If senior TF is 1D, the senior trail is also on this row. |
 | **4H** | Direction · source. If senior TF is 4H (the default), the senior trail is on this row (`trail`, `proxy`, or `manual`, and `FLIP` or `GRAY → WAIT` when that applies). |
 | **1H** | Direction · source · the chart trail, including **GRAY (chop) → WAIT**. Trail colour on the chart is a price-versus-trail **proxy** (green if price is above it, red if below), not the official HSH_Trail colour. |
-| **VOL** | `in LOWER (prepare BUY)`, `in UPPER (prepare SELL)`, `left LOWER (BUY confirm)`, `left UPPER (SELL confirm)`, above/below/at centre, optional centre-cross note, optional sigma (info). Or `not linked`. |
+| **VOL** | `in LOWER (prepare BUY)`, `in UPPER (prepare SELL)`, `left LOWER (BUY confirm)`, `left UPPER (SELL confirm)`, above/below/at centre, optional centre-cross note, sigma value with `σ2 low/high reached` (or `σ not linked (entries need σ2)`). Or `not linked`. |
 | **DIV** | Last **confirmed** divergence: `× bull (regular)`, `× bear (regular)`, `▲ hid bull (continuation)`, `▼ hid bear (continuation)`, and how many bars ago. Forming divergences are not listed. |
 | **LAST** | Last locked verdict and the close time in Asia/Dubai, labelled **Dubai**. |
 | **PATH** | Next projected leg (up or down), the next BUY or SELL turn time in Dubai, and whether timing is Elcaro FM legs or FALLBACK. |
@@ -114,7 +114,7 @@ When several marks are live, the Reader picks **one** side, gives it a grade, an
 
 The GRADE row also states why others were skipped, for example `skipped 1H short trigger: against Daily/senior → PULLBACK`, `no confirming divergence yet`, or `trigger is thin … → watch, not a decision`.
 
-Exit / invalidation is still only the **senior-TF trail flip**. Cascade sizing (1% / +1% / +2%) and "take profit at the opposite σ2/σ3" are not used. Sigma, if shown, is information only.
+Exit / invalidation is still only the **senior-TF trail flip**. Cascade sizing (1% / +1% / +2%) and "take profit at the opposite σ2/σ3" are not used. Sigma is only the entry-depth gate: first entry after σ2, `ADD σ3` (second entry, no size) after a later σ3 and a new closed-bar trigger, never at σ1.
 
 ---
 

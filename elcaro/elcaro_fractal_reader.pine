@@ -15,6 +15,8 @@
 // Exit / invalidation = senior-TF trail flip only. No fixed stops, no TP levels.
 // Never close at a loss: if "My position" is filled and is at a loss, the flip is HOLD.
 // Cascade sizing and "take profit at opposite sigma" from the guide are not used.
+// Entry depth (Mohamed, 29 Nov 2026): first LONG/SHORT only after VOL reached sigma 2 on that side;
+//   a second entry (ADD mark, no size) only after a later sigma 3. Never at sigma 1. Needs VOL +1 sigma linked.
 // Black-Scholes formula in the guide is ignored.
 // =====================================================================================
 indicator("Elcaro Fractal Reader", shorttitle = "Elcaro Reader", overlay = true,
@@ -31,7 +33,8 @@ float volSrc = input.source(close, "VOL",         group = G1)
 float hiSrc  = input.source(close, "HighBand",    group = G1)
 float loSrc  = input.source(close, "LowBand",     group = G1)
 float ctrSrc = input.source(close, "Center Line", group = G1)
-float sig1Src = input.source(close, "VOL +1 sigma (optional: sigma-zone info only)", group = G1)
+float sig1Src = input.source(close, "VOL +1 sigma (needed for entries: σ2 first, σ3 add)", group = G1,
+     tooltip = "Entries need VOL to reach sigma 2 (first) / sigma 3 (add). Assumes the sigma lines are evenly spaced around Center Line.")
 const string G2 = "HSH_Trail - link this"
 float trailSrc = input.source(close, "Trail CLEAN", group = G2)
 float snrTrailSrc = input.source(close, "Senior-TF Trail CLEAN (2nd HSH_Trail set to 4H/1D; optional)", group = G2,
@@ -197,6 +200,22 @@ if barstate.isconfirmed
 float sUnit = sig1Src - ctrSrc
 bool sigmaLinked = sig1Src != close and sUnit > 0
 float kSig = sigmaLinked ? (volSrc - ctrSrc) / sUnit : na
+// Entry depth: closed-bar touches of sigma 2 / sigma 3 on each side. kσ = Center ± k x (+1σ - Center): assumes even spacing.
+var int lastSig2LowBar = -100000
+var int lastSig2UpBar  = -100000
+var int lastSig3LowBar = -100000
+var int lastSig3UpBar  = -100000
+if barstate.isconfirmed and sigmaLinked
+    if kSig <= -2
+        lastSig2LowBar := bar_index
+    if kSig >= 2
+        lastSig2UpBar := bar_index
+    if kSig <= -3
+        lastSig3LowBar := bar_index
+    if kSig >= 3
+        lastSig3UpBar := bar_index
+bool sig2LowRecent = bar_index - lastSig2LowBar <= divAge
+bool sig2UpRecent  = bar_index - lastSig2UpBar  <= divAge
 
 // Divergence on VOL vs REAL price pivots (confirmed divLen bars after the pivot)
 float plV = ta.pivotlow(volSrc, divLen, divLen)
@@ -416,6 +435,9 @@ if chosenDir == 1 and chosenGrade == 1
     skip := skip + "trigger is thin (path turn / trail reload only) → watch, not a decision. "
 if chosenDir == -1 and chosenGrade == 1
     skip := skip + "trigger is thin (path turn / trail reload only) → watch, not a decision. "
+bool depthOK = chosenDir == 1 ? sig2LowRecent : chosenDir == -1 ? sig2UpRecent : false
+if chosenDir != 0 and chosenGrade >= 2 and not depthOK
+    skip := skip + (sigmaLinked ? "VOL has not reached σ2 → no entry (σ1 never counts). " : "VOL +1 sigma not linked: entries need σ2. ")
 if skip == ""
     skip := chosenDir != 0 ? "no other live candidate." : "no live candidate passed the gate."
 
@@ -439,6 +461,9 @@ else if dD == 0
 else
     whyA := "waiting: Daily and senior trail agree, then a closed-bar Left-band or divergence in that direction"
 
+if chosenDir != 0 and chosenGrade >= 2 and not depthOK
+    whyA := whyA + (sigmaLinked ? " No entry yet: VOL has not reached σ2." : " No entry: link VOL +1 sigma (entries need σ2).")
+
 // ---------- Signal state (A/B only; confirmed bars; EXIT = senior trail flip) ----------
 var int sigState = 0
 int newSig = sigState
@@ -446,13 +471,23 @@ if not filterLinked or not trailLinked or grayNow
     newSig := 0
 else if sigState != 0 and snrDir == -sigState
     newSig := 0
-else if chosenGrade >= 2 and chosenDir != 0
+else if chosenGrade >= 2 and chosenDir != 0 and depthOK
     newSig := chosenDir
 if barstate.isconfirmed
     sigState := newSig
 bool sigFire   = barstate.isconfirmed and sigState != 0 and sigState != sigState[1]
 bool sigOff    = barstate.isconfirmed and sigState == 0 and sigState[1] != 0
 bool trailExit = barstate.isconfirmed and sigOff and snrDir == -sigState[1]
+// Second entry (ADD, a mark only, no size): same live signal, gate still holds, a later sigma 3 touch, then a closed-bar trigger.
+var int entryBar = -100000
+var bool addDone = false
+if sigFire
+    entryBar := bar_index
+    addDone := false
+bool addFire = barstate.isconfirmed and not sigFire and not addDone and sigState != 0 and sigState == sigState[1] and
+     (sigState == 1 ? gateLong and trigUp and lastSig3LowBar > entryBar : gateShort and trigDn and lastSig3UpBar > entryBar)
+if addFire
+    addDone := true
 bool lossLong  = posSide == "Long"  and posEntry > 0 and rC < posEntry * (1 + feePct / 100)
 bool lossShort = posSide == "Short" and posEntry > 0 and rC > posEntry * (1 - feePct / 100)
 bool atLoss    = (sigState[1] == 1 and lossLong) or (sigState[1] == -1 and lossShort)
@@ -472,8 +507,8 @@ color  verCol = verdict == "LONG" ? color.new(#00b386, 0) : verdict == "SHORT" ?
 
 var string lastSigName = "none"
 var int    lastSigTime = 0
-if sigFire or (sigOff and barstate.isconfirmed) or pullbackEvt
-    lastSigName := sigFire ? verdict : trailExit ? (atLoss ? "HOLD" : "EXIT") : pullbackEvt ? "PULLBACK" : "WAIT"
+if sigFire or (sigOff and barstate.isconfirmed) or pullbackEvt or addFire
+    lastSigName := sigFire ? verdict + " (1st entry, σ2)" : addFire ? verdict + " ADD (2nd entry, σ3)" : trailExit ? (atLoss ? "HOLD" : "EXIT") : pullbackEvt ? "PULLBACK" : "WAIT"
     lastSigTime := int(time_close)
 string lastTxt = lastSigTime == 0 ? "none yet" : lastSigName + " · " + str.format_time(lastSigTime, "EEE dd MMM HH:mm", "Asia/Dubai") + " Dubai"
 
@@ -484,7 +519,7 @@ if not filterLinked or not trailLinked
 else if grayNow
     nextTxt := "trail to leave chop (not gray / flat) before any signal"
 else if verdict == "LONG" or verdict == "SHORT"
-    nextTxt := "senior " + seniorTF + " trail flip for exit (no stops / TP). HOLD if the entered position is at a loss."
+    nextTxt := (addDone ? "" : "ADD only after VOL reaches σ3, then a closed-bar trigger. ") + "Senior " + seniorTF + " trail flip for exit (no stops / TP). HOLD if the entered position is at a loss."
 else if verdict == "HOLD"
     nextTxt := "do not close at a loss; wait until the position is no longer at a loss, or manage it yourself"
 else if verdict == "EXIT"
@@ -492,9 +527,9 @@ else if verdict == "EXIT"
 else if verdict == "PULLBACK"
     nextTxt := "a trigger in the Daily direction, or a Daily / senior-trail change; do not treat this as a new LONG/SHORT"
 else if dD == 1 and snrDir == 1
-    nextTxt := "closed-bar Left LOWER or a bullish divergence (regular × for reversal, hidden ▲ for continuation)"
+    nextTxt := "VOL to reach σ2 (lower side), then a closed-bar Left LOWER or a bullish divergence (regular × for reversal, hidden ▲ for continuation). σ1 is never an entry."
 else if dD == -1 and snrDir == -1
-    nextTxt := "closed-bar Left UPPER or a bearish divergence (regular × for reversal, hidden ▼ for continuation)"
+    nextTxt := "VOL to reach σ2 (upper side), then a closed-bar Left UPPER or a bearish divergence (regular × for reversal, hidden ▼ for continuation). σ1 is never an entry."
 else
     nextTxt := "Daily phase and senior " + seniorTF + " trail to agree, then a closed-bar Left-band or divergence in that direction"
 
@@ -626,6 +661,8 @@ plotshape(enteredLower and cf, "Entered LOWER: prepare BUY", shape.circle, locat
 plotshape(enteredUpper and cf, "Entered UPPER: prepare SELL", shape.circle, location.abovebar, color.new(color.orange, 30), size = size.tiny)
 plotshape(crossBackUp and cf, "Left LOWER: BUY confirmation event", shape.arrowup, location.belowbar, color.new(#00b386, 30), size = size.tiny)
 plotshape(crossBackDn and cf, "Left UPPER: SELL confirmation event", shape.arrowdown, location.abovebar, color.new(#e53935, 30), size = size.tiny)
+plotshape(addFire and sigState == 1,  "ADD long (2nd entry, sigma 3)",  shape.labelup,   location.belowbar, color.new(#00b386, 0), text = "ADD σ3", textcolor = color.white, size = size.tiny)
+plotshape(addFire and sigState == -1, "ADD short (2nd entry, sigma 3)", shape.labeldown, location.abovebar, color.new(#e53935, 0), text = "ADD σ3", textcolor = color.white, size = size.tiny)
 // ---------- At-a-glance panel ----------
 string volTxt = not filterLinked ? "not linked" : volSrc <= loSrc ? "in LOWER (prepare BUY)" : volSrc >= hiSrc ? "in UPPER (prepare SELL)" :
      bar_index - lastLeftLowBar <= 3 ? "left LOWER (BUY confirm)" : bar_index - lastLeftUpBar <= 3 ? "left UPPER (SELL confirm)" :
@@ -662,7 +699,7 @@ if showPanel and barstate.islast
     table.cell(panel, 0, 5, "1H", text_color = color.white, bgcolor = color.new(color.black, 20), text_size = size.small)
     table.cell(panel, 1, 5, iRow, text_size = size.tiny)
     table.cell(panel, 0, 6, "VOL", text_color = color.white, bgcolor = color.new(color.black, 20), text_size = size.small)
-    table.cell(panel, 1, 6, volTxt + ctrTxt + (sigmaLinked ? " · " + str.tostring(kSig, "#.0") + "σ (info)" : ""), text_size = size.tiny)
+    table.cell(panel, 1, 6, volTxt + ctrTxt + (sigmaLinked ? " · " + str.tostring(kSig, "#.0") + "σ" + (sig2LowRecent ? " · σ2 low reached" : "") + (sig2UpRecent ? " · σ2 high reached" : "") : " · σ not linked (entries need σ2)"), text_size = size.tiny)
     table.cell(panel, 0, 7, "DIV", text_color = color.white, bgcolor = color.new(color.black, 20), text_size = size.small)
     table.cell(panel, 1, 7, divPanel, text_size = size.tiny)
     table.cell(panel, 0, 8, "LAST", text_color = color.white, bgcolor = color.new(color.black, 20), text_size = size.small)
@@ -681,17 +718,20 @@ if showPanel and barstate.islast
 string tStr = str.format_time(time_close, "EEE dd MMM HH:mm", "Asia/Dubai") + " Dubai"
 string brk  = "D " + arrow(dD) + " (" + sD + ") · 4H " + arrow(d4) + " (" + s4 + ") · 1H " + arrow(d1) + " (" + s1 + ")" + " · grade " + gradeLetter(chosenGrade)
 if sigFire
-    alert(verdict + " " + gradeLetter(chosenGrade) + " · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\n" + whyA + "\nConfirmed on a closed candle. Invalidation: senior " + seniorTF + " trail flip → WAIT. Not an order.", alert.freq_once_per_bar_close)
+    alert(verdict + " " + gradeLetter(chosenGrade) + " · 1st entry (VOL reached σ2) · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\n" + whyA + "\nConfirmed on a closed candle. Invalidation: senior " + seniorTF + " trail flip → WAIT. Not an order.", alert.freq_once_per_bar_close)
 if sigOff
     alert((trailExit ? (atLoss ? "HOLD · senior trail flipped but position is at a loss - not closing" : "EXIT · senior-TF trail flipped against the signal (closed candle)") : "WAIT · not aligned / gray trail / inputs lost") +
          " · " + syminfo.ticker + " · " + tStr + "\n" + brk, alert.freq_once_per_bar_close)
+if addFire
+    alert(verdict + " ADD · 2nd entry (VOL reached σ3) · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nConfirmed on a closed candle. No size given. Not an order.", alert.freq_once_per_bar_close)
 if pullbackEvt and not sigFire and not sigOff
     alert("PULLBACK " + arrow(lastPbDir) + " · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nLower-TF trigger against the Daily phase / senior trail. Not a LONG/SHORT. Confirmed on a closed candle.", alert.freq_once_per_bar_close)
 if (topLock or botLock) and not sigFire and not sigOff and not pullbackEvt
     alert((topLock ? "TOP" : "BOTTOM") + " confirmed · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nConfirmed swing " + (topLock ? "high" : "low") + " with VOL band and/or regular divergence. Not an entry.", alert.freq_once_per_bar_close)
 
-alertcondition(sigFire and sigState == 1,  "Elcaro Reader LONG",  "LONG · {{ticker}} · Daily + senior trail aligned · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
-alertcondition(sigFire and sigState == -1, "Elcaro Reader SHORT", "SHORT · {{ticker}} · Daily + senior trail aligned · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(sigFire and sigState == 1,  "Elcaro Reader LONG",  "LONG 1st entry (VOL reached sigma 2) · {{ticker}} · Daily + senior trail aligned · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(sigFire and sigState == -1, "Elcaro Reader SHORT", "SHORT 1st entry (VOL reached sigma 2) · {{ticker}} · Daily + senior trail aligned · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(addFire,                    "Elcaro Reader ADD (sigma 3)", "ADD · 2nd entry (VOL reached sigma 3) · {{ticker}} · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · no size, not an order")
 alertcondition(sigOff and not trailExit,   "Elcaro Reader WAIT",  "WAIT · {{ticker}} · not aligned / gray trail / inputs lost · {{time}} (UTC; Dubai = +4h)")
 alertcondition(trailExit,                  "Elcaro Reader senior trail flip / HOLD", "Senior-TF trail flipped against the signal (closed candle) · {{ticker}} · {{time}} (UTC; Dubai = +4h) · EXIT only if in profit: never close at a loss, check entry")
 alertcondition(pullbackEvt,                "Elcaro Reader PULLBACK", "PULLBACK · {{ticker}} · lower-TF trigger against the Daily phase / senior trail · not a LONG/SHORT · {{time}} (UTC; Dubai = +4h)")

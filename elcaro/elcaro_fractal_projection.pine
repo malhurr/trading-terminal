@@ -30,7 +30,9 @@
 //   gray trail => WAIT; VOL band events (entered = prepare, left = confirm) + center-cross phase note;
 //   regular (x) and hidden (triangle) divergence markers, closed bars only; lower-TF signals against the
 //   Daily phase / senior trail are PULLBACK, never LONG/SHORT; exit = senior-TF trail flip only (no fixed
-//   stops, no TP levels); optional informational sigma-zone readout. Black-Scholes formula in the guide ignored.
+//   stops, no TP levels). Black-Scholes formula in the guide ignored.
+// Entry depth (Mohamed, 29 Nov 2026): first LONG/SHORT only after VOL reached sigma 2 on that side; a second
+//   entry (ADD box, no size) only after a later sigma 3. Never at sigma 1. Needs VOL +1 sigma linked.
 // Exit = closed candle through the trail. Never close at a loss: with a position entered, a trail break
 // while at a loss is reported as HOLD, not EXIT.
 // =====================================================================================
@@ -48,7 +50,8 @@ float volSrc = input.source(close, "VOL",         group = G1)
 float hiSrc  = input.source(close, "HighBand",    group = G1)
 float loSrc  = input.source(close, "LowBand",     group = G1)
 float ctrSrc = input.source(close, "Center Line", group = G1)
-float sig1Src = input.source(close, "VOL +1 sigma (optional: sigma-zone info only)", group = G1)
+float sig1Src = input.source(close, "VOL +1 sigma (needed for entries: σ2 first, σ3 add)", group = G1,
+     tooltip = "Entries need VOL to reach sigma 2 (first) / sigma 3 (add). Assumes the sigma lines are evenly spaced around Center Line.")
 const string G2 = "HSH_Trail - link this"
 float trailSrc = input.source(close, "Trail CLEAN", group = G2)
 float snrTrailSrc = input.source(close, "Senior-TF Trail CLEAN (2nd HSH_Trail set to 4H/1D; optional)", group = G2,
@@ -197,10 +200,26 @@ if barstate.isconfirmed
         lastCtrUpBar := bar_index
     if ctrDn
         lastCtrDnBar := bar_index
-// Optional sigma readout from VOL +1 sigma (information only, never a target or a size)
+// Sigma depth from VOL +1 sigma: gates entries (sigma 2 first, sigma 3 add). Never a target or a size.
 float sUnit = sig1Src - ctrSrc
 bool sigmaLinked = sig1Src != close and sUnit > 0
 float kSig = sigmaLinked ? (volSrc - ctrSrc) / sUnit : na
+// Closed-bar touches of sigma 2 / sigma 3 on each side. kσ = Center ± k x (+1σ - Center): assumes even spacing.
+var int lastSig2LowBar = -100000
+var int lastSig2UpBar  = -100000
+var int lastSig3LowBar = -100000
+var int lastSig3UpBar  = -100000
+if barstate.isconfirmed and sigmaLinked
+    if kSig <= -2
+        lastSig2LowBar := bar_index
+    if kSig >= 2
+        lastSig2UpBar := bar_index
+    if kSig <= -3
+        lastSig3LowBar := bar_index
+    if kSig >= 3
+        lastSig3UpBar := bar_index
+bool sig2LowRecent = bar_index - lastSig2LowBar <= divAge
+bool sig2UpRecent  = bar_index - lastSig2UpBar  <= divAge
 
 // Divergence on VOL vs REAL price pivots (confirmed divLen bars after the pivot; appears on a closed candle)
 float plV = ta.pivotlow(volSrc, divLen, divLen)
@@ -305,6 +324,8 @@ else if sigState == 0
             why := "trail above price (short bias)"
         else if stretchedUp
             why := "filter stretched at HighBand"
+        else if not sig2LowRecent
+            why := sigmaLinked ? "VOL has not reached σ2 (lower side): no entry, σ1 never counts" : "link VOL +1 sigma: entries need σ2"
         else
             newSig := 1
     else
@@ -318,6 +339,8 @@ else if sigState == 0
             why := "trail below price (long bias)"
         else if stretchedDn
             why := "filter stretched at LowBand"
+        else if not sig2UpRecent
+            why := sigmaLinked ? "VOL has not reached σ2 (upper side): no entry, σ1 never counts" : "link VOL +1 sigma: entries need σ2"
         else
             newSig := -1
 else
@@ -333,6 +356,16 @@ bool trailExit = barstate.isconfirmed and sigOff and snrDir == -sigState[1]
 bool lossLong  = posSide == "Long"  and posEntry > 0 and rC < posEntry * (1 + feePct / 100)
 bool lossShort = posSide == "Short" and posEntry > 0 and rC > posEntry * (1 - feePct / 100)
 bool atLoss    = (sigState[1] == 1 and lossLong) or (sigState[1] == -1 and lossShort)
+// Second entry (ADD, a mark only, no size): same live signal, a later sigma 3 touch, then a closed-bar trigger.
+var int entryBar = -100000
+var bool addDone = false
+if sigFire
+    entryBar := bar_index
+    addDone := false
+bool addFire = barstate.isconfirmed and not sigFire and not addDone and sigState != 0 and sigState == sigState[1] and not grayNow and
+     (sigState == 1 ? trigUp and snrDir == 1 and lastSig3LowBar > entryBar : trigDn and snrDir == -1 and lastSig3UpBar > entryBar)
+if addFire
+    addDone := true
 
 string sigTxt = sigState == 1 ? "LONG" : sigState == -1 ? "SHORT" : pbRecent and not grayNow ? "PULLBACK " + arrow(lastPbDir) : "WAIT"
 color  sigCol = sigState == 1 ? color.new(#00b386, 0) : sigState == -1 ? color.new(#e53935, 0) : pbRecent and not grayNow ? color.new(#ff9800, 0) : color.new(color.gray, 0)
@@ -387,7 +420,12 @@ if showSigs and sigFire
     bool isBuy = sigState == 1
     box.new(bar_index, isBuy ? rL : rH + 1.2 * nz(rATR), bar_index + 6, isBuy ? rL - 1.2 * nz(rATR) : rH,
          border_color = isBuy ? color.new(#00b386, 0) : color.new(#e53935, 0), bgcolor = isBuy ? color.new(#00b386, 75) : color.new(#e53935, 75),
-         text = (isBuy ? "BUY" : "SELL") + "\nclose " + str.tostring(rC, format.mintick) + " (not a target)", text_color = color.white, text_size = size.tiny)
+         text = (isBuy ? "BUY" : "SELL") + " · 1st entry (σ2)\nclose " + str.tostring(rC, format.mintick) + " (not a target)", text_color = color.white, text_size = size.tiny)
+if showSigs and addFire
+    bool isBuyA = sigState == 1
+    box.new(bar_index, isBuyA ? rL : rH + 1.2 * nz(rATR), bar_index + 6, isBuyA ? rL - 1.2 * nz(rATR) : rH,
+         border_color = isBuyA ? color.new(#00b386, 0) : color.new(#e53935, 0), bgcolor = isBuyA ? color.new(#00b386, 60) : color.new(#e53935, 60),
+         text = (isBuyA ? "ADD BUY" : "ADD SELL") + " · 2nd entry (σ3)\nclose " + str.tostring(rC, format.mintick) + " (not a target)", text_color = color.white, text_size = size.tiny)
 if showSigs and sigOff
     label.new(bar_index, rH, trailExit ? (atLoss ? "HOLD (at loss)" : "EXIT") : "WAIT", style = label.style_label_down,
          color = color.new(color.gray, 30), textcolor = color.white, size = size.tiny)
@@ -511,12 +549,12 @@ if showBadge and barstate.islast
          bar_index - lastCtrDnBar <= divAge and lastCtrDnBar > lastCtrUpBar ? " · centre cross DOWN (phase bearish shift)" : ""
     table.cell(badge, 0, 6, "VOL", text_size = size.small)
     table.cell(badge, 1, 6, volTxt + ctrTxt, text_size = size.small)
-    string zoneTxt = not sigmaLinked ? "n/a (link VOL +1 sigma)" : math.abs(kSig) >= 3 ? "sigma3" : math.abs(kSig) >= 2 ? "sigma2" : math.abs(kSig) >= 1 ? "sigma1" : "inside sigma1"
+    string zoneTxt = not sigmaLinked ? "not linked (link VOL +1 sigma: entries need σ2)" : math.abs(kSig) >= 3 ? "sigma3" : math.abs(kSig) >= 2 ? "sigma2" : math.abs(kSig) >= 1 ? "sigma1 (never an entry)" : "inside sigma1"
     table.cell(badge, 0, 7, "Sigma", text_size = size.small)
-    table.cell(badge, 1, 7, sigmaLinked ? str.tostring(kSig, "#.0") + " σ · " + zoneTxt + (kSig < 0 ? " (BUY side, info)" : kSig > 0 ? " (SELL side, info)" : "") : zoneTxt, text_size = size.small)
+    table.cell(badge, 1, 7, sigmaLinked ? str.tostring(kSig, "#.0") + " σ · " + zoneTxt + (kSig < 0 ? " (BUY side)" : kSig > 0 ? " (SELL side)" : "") + (sig2LowRecent ? " · σ2 low reached" : "") + (sig2UpRecent ? " · σ2 high reached" : "") : zoneTxt, text_size = size.small)
     table.cell(badge, 0, 8, "Timing", text_size = size.small)
     table.cell(badge, 1, 8, usedFallback ? "FALLBACK (pivots)" : str.length(legsA) > 0 and anchor1 > 0 ? "Elcaro FM legs" : "no legs set", text_size = size.small)
-    string note = sigState == 0 ? why : "exit = senior " + seniorTF + " trail flip (no stops / TP levels)"
+    string note = sigState == 0 ? why : (addDone ? "" : "ADD only after σ3 + closed-bar trigger · ") + "exit = senior " + seniorTF + " trail flip (no stops / TP levels)"
     if str.length(legsB) > 0 and fB != 0 and f1 != 0 and fB != f1
         note := note + " · FM A/B disagree"
     if chart.is_heikinashi
@@ -529,15 +567,18 @@ if showBadge and barstate.islast
 string tStr = str.format_time(time_close, "EEE dd MMM HH:mm", "Asia/Dubai") + " Dubai"
 string brk  = "D " + arrow(dD) + " (" + sD + ") · 4H " + arrow(d4) + " (" + s4 + ") · 1H " + arrow(d1) + " (" + s1 + ")"
 if sigFire
-    alert(sigTxt + " · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nConfirmed on a closed candle. Invalidation: senior " + seniorTF + " trail flip against the signal → WAIT. Not an order.", alert.freq_once_per_bar_close)
+    alert(sigTxt + " · 1st entry (VOL reached σ2) · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nConfirmed on a closed candle. Invalidation: senior " + seniorTF + " trail flip against the signal → WAIT. Not an order.", alert.freq_once_per_bar_close)
 if sigOff
     alert((trailExit ? (atLoss ? "HOLD · senior trail flipped but position is at a loss - not closing" : "EXIT · senior-TF trail flipped against the signal (closed candle)") : "WAIT · not aligned / gray trail / inputs lost") +
          " · " + syminfo.ticker + " · " + tStr + "\n" + brk, alert.freq_once_per_bar_close)
+if addFire
+    alert(sigTxt + " ADD · 2nd entry (VOL reached σ3) · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nConfirmed on a closed candle. No size given. Not an order.", alert.freq_once_per_bar_close)
 if pullbackEvt and not sigFire and not sigOff
     alert("PULLBACK " + arrow(lastPbDir) + " · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nLower-TF trigger against the Daily phase / senior trail. Not a LONG/SHORT. Confirmed on a closed candle.", alert.freq_once_per_bar_close)
 
-alertcondition(sigFire and sigState == 1,  "Elcaro Fractal LONG",  "LONG · {{ticker}} · D/4H/1H aligned up · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
-alertcondition(sigFire and sigState == -1, "Elcaro Fractal SHORT", "SHORT · {{ticker}} · D/4H/1H aligned down · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(sigFire and sigState == 1,  "Elcaro Fractal LONG",  "LONG 1st entry (VOL reached sigma 2) · {{ticker}} · D/4H/1H aligned up · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(sigFire and sigState == -1, "Elcaro Fractal SHORT", "SHORT 1st entry (VOL reached sigma 2) · {{ticker}} · D/4H/1H aligned down · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(addFire,                    "Elcaro Fractal ADD (sigma 3)", "ADD · 2nd entry (VOL reached sigma 3) · {{ticker}} · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · no size, not an order")
 alertcondition(sigOff and not trailExit,   "Elcaro Fractal WAIT",  "WAIT · {{ticker}} · not aligned / gray trail / inputs lost · {{time}} (UTC; Dubai = +4h)")
 alertcondition(trailExit,                  "Elcaro Fractal senior trail flip / HOLD", "Senior-TF trail flipped against the signal (closed candle) · {{ticker}} · {{time}} (UTC; Dubai = +4h) · EXIT only if in profit: never close at a loss, check entry")
 alertcondition(pullbackEvt,                "Elcaro Fractal PULLBACK", "PULLBACK · {{ticker}} · lower-TF trigger against the Daily phase / senior trail · not a LONG/SHORT · {{time}} (UTC; Dubai = +4h)")

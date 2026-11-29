@@ -71,14 +71,16 @@ Three interlocking TradingView modules (invite-only; source is not readable; plo
 
 1. Read the cascade (1D → 4H → 1H/15m).
 2. Identify the Daily phase from FM (and the senior trail). Only trade in the Daily direction. A lower-TF signal the other way is a **pullback**, not a trend shift.
-3. Wait for VOL confirmation on 1H (or 15m): momentum in an extreme band, then a **closed-candle** Left-band and/or a locked divergence.
+3. Wait for VOL confirmation on 1H (or 15m): momentum in an extreme band that reached **σ2** (first entry; σ3 for the add, never σ1), then a **closed-candle** Left-band and/or a locked divergence.
 4. Manage and exit **only** on a senior-TF HSH_TRAIL flip (default 4H, option 1D). No fixed price stops.
 
 **VOL events** (closed candle only): Entered LOWER = prepare BUY (not a signal). Left LOWER (VOL hooks back up through LowBand) = BUY confirmation. Mirror for UPPER / SELL. Center cross up/down = phase-shift note, not an entry.
 
 **Divergences:** regular (reversal) = **×** — bullish: price LL + VOL HL; bearish: price HH + VOL LH. Hidden (continuation) = **▲ / ▼** — bullish: price HL + VOL LL; bearish: price LH + VOL HH. Forming / blinking divergences are not confirmed and must not be shown as locked.
 
-**Mohamed's overrides (always):** never close at a loss (a senior-trail flip while the entered position is at a loss is reported as **HOLD**, not EXIT). No take-profit levels. The guide's cascade sizing (1% / +1% / +2%) and "take profit at the opposite σ2/σ3" are **not** used. Sigma, if shown, is information only. The Black-Scholes formula in the guide is ignored.
+**Mohamed's overrides (always):** never close at a loss (a senior-trail flip while the entered position is at a loss is reported as **HOLD**, not EXIT). No take-profit levels. The guide's cascade sizing (1% / +1% / +2%) and "take profit at the opposite σ2/σ3" are **not** used. Sigma is used **only** as the entry-depth gate below, never as a target, stop, or size. The Black-Scholes formula in the guide is ignored.
+
+**Entry depth (Mohamed, 29 Nov 2026):** the **first** LONG/SHORT entry needs VOL to have reached **σ2** on that side (−2σ for a LONG, +2σ for a SHORT) on a closed bar within the recent window, before the closed-bar trigger. A **second entry (ADD)** is marked only when, while that signal is still live, VOL later reaches **σ3** on the same side and a new closed-bar trigger confirms. **Never enter at σ1.** The ADD is a mark only: no size, no cascade percentages. This needs `VOL +1 sigma` linked; the scripts derive σ2/σ3 as Center ± k × (+1σ − Center), which assumes the sigma lines are evenly spaced around the Center Line (subject to verification in the Data Window). If `VOL +1 sigma` is not linked, no LONG/SHORT can fire.
 
 ---
 
@@ -98,17 +100,17 @@ Condensed from `andrew-method.md`. His chart times are Los Angeles; we report **
 
 Both are **new, separate** Pine v6 overlays. Never merge them into MRM ELCARO or any existing script. Both need the same input links or they stay on WAIT and say **inputs not linked**.
 
-### Elcaro Fractal Projection (`elcaro_fractal_projection.pine`, 546 lines)
+### Elcaro Fractal Projection (`elcaro_fractal_projection.pine`, 587 lines)
 
 Andrew's-Fractal look on price: a **solid** teal fitted-past line, a **dashed** projected path to the right of "now" with a faint rough timing zone (height from ATR, never from the forecast scale), BUY/SELL boxes at projected turns (`~time · projected`) and at confirmed signals (`close … (not a target)`), a stepped E-trail (proxy colour: green if price is above the trail, red if below), and a 10-row badge (SIGNAL, D, 4H, 1H, Trail, Senior TF, VOL, Sigma, Timing, Note).
 
 Also draws: aqua / orange prepare dots (entered LOWER / UPPER), teal / red arrows when VOL leaves a band, regular × and hidden ▲/▼ at the VOL pivot (closed bars only), amber **PULLBACK**, purple **SENIOR TRAIL FLIP**, gray **EXIT** / **HOLD (at loss)** / **WAIT**.
 
-LONG/SHORT only when Daily + 4H + 1H agree **and** the senior trail agrees, on a closed bar, after a Left-band or regular-divergence trigger, with Andrew's 4H gate and trail bias. Gray/flat trail (or a manual Gray override) => WAIT. Exit = senior-TF trail flip only.
+LONG/SHORT only when Daily + 4H + 1H agree **and** the senior trail agrees, on a closed bar, after a Left-band or regular-divergence trigger, with Andrew's 4H gate and trail bias, and only after VOL reached σ2 on that side (box: `1st entry (σ2)`). A later σ3 touch plus a new closed-bar trigger draws an `ADD … 2nd entry (σ3)` box. Gray/flat trail (or a manual Gray override) => WAIT. Exit = senior-TF trail flip only.
 
 Full visual checklist: `WHAT_YOU_SHOULD_SEE.md`.
 
-### Elcaro Fractal Reader (`elcaro_fractal_reader.pine`, 701 lines, short title "Elcaro Reader")
+### Elcaro Fractal Reader (`elcaro_fractal_reader.pine`, 741 lines, short title "Elcaro Reader")
 
 At-a-glance **panel**: large VERDICT (LONG / SHORT / WAIT / PULLBACK / EXIT / HOLD), REASON, GRADE (A/B/C and why others were skipped), D / 4H / 1H rows (phase, trail including **GRAY → WAIT**), VOL, last confirmed DIV, LAST signal + close time Dubai, PATH (next leg and turn time), NEXT (what to wait for), NOTE, TRAIL.
 
@@ -116,7 +118,7 @@ At-a-glance **panel**: large VERDICT (LONG / SHORT / WAIT / PULLBACK / EXIT / HO
 
 **BUY / SELL zones** are rough ATR-sized shaded bands around those confirmed marks — no entry or TP prices. **Long reload** = pullback toward a green/support trail; **short reload** = bounce toward a red/resistance trail. No reload zone when the trail is gray.
 
-**Selection:** Daily phase + senior trail must agree first (the gate). Then a confirmed Left-band event plus a matching divergence (regular × = reversal, hidden triangle = continuation). Then 1H timing. Counter-phase => PULLBACK; gray => WAIT; unconfirmed => not shown. **A** = Left-band **and** divergence, 4H not against Daily, timing in the window. **B** = one of those, or both with soft 4H. **C** = thin watch only — does **not** change the verdict to LONG/SHORT. Grade C is a watch; A and B are the only "chosen setup" grades, and still not an order.
+**Selection:** Daily phase + senior trail must agree first (the gate). Then a confirmed Left-band event plus a matching divergence (regular × = reversal, hidden triangle = continuation). Then 1H timing. Counter-phase => PULLBACK; gray => WAIT; unconfirmed => not shown. **A** = Left-band **and** divergence, 4H not against Daily, timing in the window. **B** = one of those, or both with soft 4H. **C** = thin watch only — does **not** change the verdict to LONG/SHORT. Grade C is a watch; A and B are the only "chosen setup" grades, and still not an order. An A or B still stays WAIT until VOL has reached σ2 on that side; a later σ3 touch plus a new trigger marks `ADD σ3` (second entry, no size).
 
 Full reading guide: `READER_HOW_TO_READ.md`.
 
@@ -127,7 +129,7 @@ Cog on the script → Inputs → pick the **named plot**, not `close`:
 | Group | Input | Link to |
 |---|---|---|
 | HSHS_Vol_Div_MTF (1H) | VOL, HighBand, LowBand, Center Line | those plots on HSHS_Vol_Div_MTF |
-| | VOL +1 sigma (optional) | VOL +1σ, for an informational sigma row only |
+| | VOL +1 sigma (**required for entries**) | VOL +1σ. Gates the first entry at σ2 and the add at σ3. Without it no LONG/SHORT fires. |
 | HSH_Trail | Trail CLEAN | HSH_Trail → **Trail CLEAN** |
 | | Senior-TF Trail CLEAN (optional) | a **second** HSH_Trail set to 4H or 1D → Trail CLEAN. If unlinked, the senior flip uses a price proxy and the badge says `proxy`. |
 
@@ -158,7 +160,7 @@ After add: open each new indicator's Settings → Inputs and link the sources in
 1. **Daily phase.** The Daily arrow is the only direction a LONG or SHORT may take. The other way on a lower TF is a PULLBACK.
 2. **Senior trail** (4H default, or 1D). Support / below price: long side allowed. Resistance / above price: short side allowed. Gray or flat: **WAIT**, no reload zone. A senior flip ends the opposite signal (EXIT, or HOLD if the entered position is at a loss).
 3. **4H structure.** A 4H bottom without a bullish divergence or Daily alignment is weak (Andrew). If 4H is against Daily, the Reader caps a would-be A below A.
-4. **1H timing only.** Prepare dots are not a signal. Wait for a **closed** Left LOWER / Left UPPER and whether a regular or hidden divergence has **locked**.
+4. **1H timing only.** Prepare dots are not a signal. VOL must have reached σ2 on that side (σ1 is never an entry). Wait for a **closed** Left LOWER / Left UPPER and whether a regular or hidden divergence has **locked**.
 5. Read the **Reader verdict, grade, reason, and NEXT**. WAIT or PULLBACK: do not invent a trade from a lower-TF arrow. Grade C is a watch. A and B are a chosen setup — he still decides; the script does not trade.
 
 ### Red flags
@@ -239,8 +241,8 @@ Paths below are as kept in the Elcaro design tree / this bundle. On the PC, plac
 | `andrew-method.md` | Andrew's playbook (closed candle, 4H gate, trail bias). |
 | `WHAT_YOU_SHOULD_SEE.md` | Chart checklist for Elcaro Fractal Projection. |
 | `READER_HOW_TO_READ.md` | How to read Elcaro Fractal Reader (tops/bottoms, zones, grades). |
-| `elcaro_fractal_projection.pine` | Fractal Projection source (Pine v6, 546 lines). |
-| `elcaro_fractal_reader.pine` | Fractal Reader source (Pine v6, 701 lines). |
+| `elcaro_fractal_projection.pine` | Fractal Projection source (Pine v6, 587 lines). |
+| `elcaro_fractal_reader.pine` | Fractal Reader source (Pine v6, 741 lines). |
 | `deploy/push_fractal.mjs` | One-shot deploy: save/new **Elcaro Fractal Projection** (and v4 if missing). Aborts unless `BINANCE:BTCUSD.P`. Supports `--dry`. Do not run unless he approved. |
 | `deploy/push_reader.mjs` | One-shot deploy: save/new **Elcaro Fractal Reader**. Same abort and `--dry` rules. Do not run unless he approved. |
 | `deploy/build_push.py` / `deploy/build_push_reader.py` | Rebuild the push scripts after a Pine edit (embed the current source). |
