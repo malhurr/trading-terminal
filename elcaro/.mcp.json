@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "tradingview": {
+      "command": "node",
+      "args": [
+        "C:\\Users\\malhu\\tradingview-mcp\\TBD_MCP_SERVER_ENTRY.js"
+      ],
+      "cwd": "C:\\Users\\malhu\\tradingview-mcp"
+    }
+  }
+}

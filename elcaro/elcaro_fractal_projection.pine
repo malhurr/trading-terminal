@@ -1,0 +1,546 @@
+//@version=6
+// =====================================================================================
+// Elcaro Fractal Projection  (NEW script; never merge into or overwrite "MRM ELCARO")
+// Andrew's-Fractal LOOK: smooth fitted past (solid) + smooth projected path (dashed) on price,
+// BUY / SELL boxes at turns, stepped E-trail, small D / 4H / 1H badge.
+// READING / ALERTING AID ONLY. No orders, no broker, no Binance. Creates no alerts by itself.
+//
+// RULE #1 (Mohamed): the Elcaro forecast (HSH_FM) vertical scale is NOT price.
+//   -> the forecast enters ONLY as signed leg lengths in bars (direction + timing).
+//   -> every price on screen comes from real (non-Heikin-Ashi) price: anchor = last regular close,
+//      leg size = ATR x sqrt(bars) x filter strength, capped by the recent swing range.
+// Where the turn timing comes from (documented fallback chain):
+//   1) "Forecast legs" inputs: signed 1H-bar counts read from the HSH_FM1 dashed line (slope sign +
+//      segment count only). Pine cannot read HSH_FM (it draws lines, no plots), so they are typed or
+//      written by the deploy script. Anchor = open time of the bar the legs start from.
+//   2) FALLBACK (flagged "FALLBACK" on the chart): no legs, or legs used up -> alternating legs whose
+//      length is the average spacing of recent price pivots. Degraded, not Elcaro timing.
+// No targets, no hard-coded dates, no copied entry levels. A box shows only the confirm-bar close,
+// labelled "not a target".
+//
+// Andrew's method (andrew-method.md) applied:
+//   * confirm ONLY on a CLOSED candle: filter crosses back inside its band (VOL back above LowBand /
+//     below HighBand) or a VOL divergence appears (pivot-confirmed). No open-bar ("blinking") signals:
+//     the signal state only updates on barstate.isconfirmed.
+//   * a 4H bottom needs a bullish divergence (recent) or Daily alignment; top mirrored.
+//   * red trail above price = short bias; price near the trail and turning = long look (and mirror).
+//   * forecast = timing only ("cannot promise a price").
+// LONG / SHORT only when Daily + 4H + 1H directions agree, else WAIT.
+// Elcaro guide rules added 29 Nov 2026 (elcaro-guide.md; Andrew's method stays authoritative where they agree):
+//   gray trail => WAIT; VOL band events (entered = prepare, left = confirm) + center-cross phase note;
+//   regular (x) and hidden (triangle) divergence markers, closed bars only; lower-TF signals against the
+//   Daily phase / senior trail are PULLBACK, never LONG/SHORT; exit = senior-TF trail flip only (no fixed
+//   stops, no TP levels); optional informational sigma-zone readout. Black-Scholes formula in the guide ignored.
+// Exit = closed candle through the trail. Never close at a loss: with a position entered, a trail break
+// while at a loss is reported as HOLD, not EXIT.
+// =====================================================================================
+indicator("Elcaro Fractal Projection", shorttitle = "Elcaro Fractal", overlay = true,
+     max_boxes_count = 100, max_labels_count = 100, max_polylines_count = 5, max_bars_back = 500)
+
+// Filled by deploy/push_fractal.mjs from a fresh read-only HSH_FM1 read (slope sign + counts only).
+const string FC_LEGS_A = ""   //@@LEGS_A@@
+const string FC_LEGS_B = ""   //@@LEGS_B@@
+const int    FC_ANCHOR = 0    //@@ANCHOR@@
+
+// ---------- Linked plots (Settings > Inputs: pick them in the Source dropdowns) ----------
+const string G1 = "HSHS_Vol_Div_MTF (1H) - link these"
+float volSrc = input.source(close, "VOL",         group = G1)
+float hiSrc  = input.source(close, "HighBand",    group = G1)
+float loSrc  = input.source(close, "LowBand",     group = G1)
+float ctrSrc = input.source(close, "Center Line", group = G1)
+float sig1Src = input.source(close, "VOL +1 sigma (optional: sigma-zone info only)", group = G1)
+const string G2 = "HSH_Trail - link this"
+float trailSrc = input.source(close, "Trail CLEAN", group = G2)
+float snrTrailSrc = input.source(close, "Senior-TF Trail CLEAN (2nd HSH_Trail set to 4H/1D; optional)", group = G2,
+     tooltip = "If unlinked, the senior trail flip falls back to the price proxy for that timeframe (flagged).")
+
+// ---------- Forecast legs: signed bar counts only (Rule 1) ----------
+const string G3 = "Elcaro forecast legs (direction + timing only, never price)"
+string legsA   = input.string(FC_LEGS_A, "Legs A (1H bars, + up / - down)", group = G3,
+     tooltip = "e.g. -3,58,-24 = down 3 bars, up 58, down 24. Slope sign and count only; y-values are never used.")
+string legsB   = input.string(FC_LEGS_B, "Legs B (second HSH_FM1, optional, info only)", group = G3)
+int    anchor1 = input.time(FC_ANCHOR, "Legs start (open time of first bar; 0 = not set)", group = G3)
+string legs4H  = input.string("", "4H legs (4H bars, optional)", group = G3)
+string legsD   = input.string("", "Daily legs (days, optional)", group = G3)
+bool   useFallback = input.bool(true, "Fallback: pivot-spacing timing when no/used-up legs (flagged)", group = G3)
+int    pivLen  = input.int(5, "Fallback pivot length", minval = 2, maxval = 20, group = G3)
+int    fbLegs  = input.int(4, "Fallback legs projected", minval = 1, maxval = 8, group = G3)
+int    proxyLen = input.int(50, "Proxy direction EMA length (when no forecast leg)", minval = 5, group = G3)
+
+// ---------- Projection sizing from price [H] ----------
+const string G4 = "Projection (size from price, never from the forecast)"
+int   atrLen   = input.int(14, "ATR length", minval = 2, group = G4)
+float legMult  = input.float(0.6, "Leg size = k x ATR x sqrt(bars)", minval = 0.05, step = 0.05, group = G4)
+int   swingLen = input.int(100, "Recent swing window (bars)", minval = 10, group = G4)
+float swingCap = input.float(0.6, "Cap leg at this fraction of swing range", minval = 0.1, maxval = 1.5, step = 0.05, group = G4)
+float zoneMult = input.float(0.3, "Rough zone half-width = k x ATR x sqrt(bars)", minval = 0.05, step = 0.05, group = G4)
+float neutralF = input.float(0.7, "Strength if filter neutral", minval = 0.1, maxval = 1.0, step = 0.05, group = G4)
+float againstF = input.float(0.4, "Strength if filter stretched against", minval = 0.0, maxval = 1.0, step = 0.05, group = G4)
+int   maxAhead = input.int(300, "Max bars projected", minval = 10, maxval = 450, group = G4)
+int   fitLen   = input.int(24, "Fitted past smoothing (bars)", minval = 4, group = G4)
+int   pastBars = input.int(150, "Fitted past shown (bars)", minval = 20, maxval = 500, group = G4)
+float invMult  = input.float(1.0, "Invalidation zone depth = k x ATR", minval = 0.1, step = 0.1, group = G4)
+
+// ---------- Signal rules ----------
+const string G5 = "Signal (closed candle only)"
+int   divLen   = input.int(5, "Divergence pivot length (VOL)", minval = 2, maxval = 15, group = G5)
+int   divAge   = input.int(24, "Divergence counts as recent for (bars)", minval = 2, group = G5)
+float nearATR  = input.float(0.5, "Price 'near trail' = within k x ATR", minval = 0.05, step = 0.05, group = G5)
+string seniorTF = input.string("4H", "Senior timeframe (exit / flip / phase)", options = ["4H", "1D"], group = G5)
+string snrOverride = input.string("Auto", "Senior trail colour override", options = ["Auto", "Green", "Red", "Gray"], group = G5,
+     tooltip = "Colour is not a plot Pine can read. Type it here (Gray = stand aside) or leave Auto (price-vs-trail proxy).")
+bool   useGray  = input.bool(true, "Flat trail over N bars counts as gray (chop) => WAIT", group = G5)
+int    flatLen  = input.int(20, "Gray proxy: trail flat over N bars", minval = 5, group = G5)
+float  flatTol  = input.float(0.15, "Gray proxy: flat = range <= k x ATR", minval = 0.01, step = 0.01, group = G5)
+
+// ---------- My position (hold / exit message only; no orders) ----------
+const string G6 = "My position (HOLD / EXIT wording only)"
+string posSide  = input.string("None", "Side", options = ["None", "Long", "Short"], group = G6)
+float  posEntry = input.price(0.0, "Entry price", group = G6)
+float  feePct   = input.float(0.2, "Fee buffer %", minval = 0.0, step = 0.05, group = G6)
+
+// ---------- Display ----------
+const string G7 = "Display"
+bool showPast   = input.bool(true, "Fitted past (solid)", group = G7)
+bool showPath   = input.bool(true, "Projected path + rough zone (dashed)", group = G7)
+bool showTurns  = input.bool(true, "BUY / SELL boxes at projected turns", group = G7)
+bool showSigs   = input.bool(true, "BUY / SELL boxes at confirmed signals", group = G7)
+bool showInv    = input.bool(true, "Red invalidation zone at the trail", group = G7)
+bool showTrail  = input.bool(true, "Stepped E-trail (proxy colour)", group = G7)
+bool showBadge  = input.bool(true, "Badge (SIGNAL, D / 4H / 1H)", group = G7)
+bool colorBars  = input.bool(false, "Colour candles by signal", group = G7)
+string tz       = input.string("Asia/Dubai", "Time zone for texts", group = G7)
+
+// ---------- Real (non-Heikin-Ashi) prices ----------
+string sym = ticker.standard(syminfo.tickerid)
+[rO, rH, rL, rC, rATR, swHi, swLo] = request.security(sym, timeframe.period,
+     [open, high, low, close, ta.atr(atrLen), ta.highest(high, swingLen), ta.lowest(low, swingLen)])
+float swingRange = swHi - swLo
+float tfMs = timeframe.in_seconds() * 1000.0
+float bph  = 3600.0 / math.max(timeframe.in_seconds(), 1)   // chart bars per hour
+
+// ---------- Helpers ----------
+legSign(string spec, int offs) =>
+    int res = 0
+    if str.length(spec) > 0 and offs >= 0
+        array<string> parts = str.split(spec, ",")
+        int acc = 0
+        bool found = false
+        for p in parts
+            float v = str.tonumber(str.replace_all(p, " ", ""))
+            if not na(v) and not found
+                int n = int(math.abs(v))
+                if offs < acc + n
+                    res := v > 0 ? 1 : v < 0 ? -1 : 0
+                    found := true
+                acc += n
+    res
+
+proxyDir() =>
+    float e = ta.ema(close, proxyLen)
+    close > e and e > e[3] ? 1 : close < e and e < e[3] ? -1 : 0
+
+arrow(int d) =>
+    d == 1 ? "▲" : d == -1 ? "▼" : "–"
+
+// ---------- Direction per timeframe: forecast leg if set, else price proxy (flagged) ----------
+int pD = request.security(sym, "D",   proxyDir()[1], lookahead = barmerge.lookahead_on)
+int p4 = request.security(sym, "240", proxyDir()[1], lookahead = barmerge.lookahead_on)
+int p1 = proxyDir()
+
+int offH  = anchor1 > 0 and time >= anchor1 ? int(math.floor((time - anchor1) / 3600000.0)) : -1
+int off4  = anchor1 > 0 and time >= anchor1 ? int(math.floor((time - anchor1) / 14400000.0)) : -1
+int offDy = anchor1 > 0 and time >= anchor1 ? int(math.floor((time - anchor1) / 86400000.0)) : -1
+int fD = legSign(legsD,  offDy)
+int f4 = legSign(legs4H, off4)
+int f1 = legSign(legsA,  offH)
+int fB = legSign(legsB,  offH)
+
+int dD = fD != 0 ? fD : pD
+int d4 = f4 != 0 ? f4 : p4
+int d1 = f1 != 0 ? f1 : p1
+string sD = fD != 0 ? "FM" : "proxy"
+string s4 = f4 != 0 ? "FM" : "proxy"
+string s1 = f1 != 0 ? "FM" : "proxy"
+
+// ---------- Filter (HSHS VolDiv MTF) and trail ----------
+bool filterLinked = not (volSrc == close and ctrSrc == close and hiSrc == close and loSrc == close)
+bool trailLinked  = trailSrc != close
+int  fState = not filterLinked ? 0 : volSrc > ctrSrc ? 1 : volSrc < ctrSrc ? -1 : 0
+bool stretchedUp = filterLinked and volSrc >= hiSrc
+bool stretchedDn = filterLinked and volSrc <= loSrc
+
+// "Crosses back" (Andrew): VOL returns inside its band; only meaningful on a closed candle
+bool crossBackUp = filterLinked and volSrc[1] <= loSrc[1] and volSrc > loSrc
+bool crossBackDn = filterLinked and volSrc[1] >= hiSrc[1] and volSrc < hiSrc
+// Guide VOL alerts matrix, evaluated on closed bars only where drawn / used:
+bool enteredLower = filterLinked and volSrc[1] > loSrc[1] and volSrc <= loSrc    // prepare BUY (no signal)
+bool enteredUpper = filterLinked and volSrc[1] < hiSrc[1] and volSrc >= hiSrc    // prepare SELL (no signal)
+bool ctrUp = filterLinked and volSrc[1] <= ctrSrc[1] and volSrc > ctrSrc         // phase bullish shift (note)
+bool ctrDn = filterLinked and volSrc[1] >= ctrSrc[1] and volSrc < ctrSrc         // phase bearish shift (note)
+var int lastEnterLowBar = -100000
+var int lastEnterUpBar  = -100000
+var int lastLeftLowBar  = -100000
+var int lastLeftUpBar   = -100000
+var int lastCtrUpBar    = -100000
+var int lastCtrDnBar    = -100000
+if barstate.isconfirmed
+    if enteredLower
+        lastEnterLowBar := bar_index
+    if enteredUpper
+        lastEnterUpBar := bar_index
+    if crossBackUp
+        lastLeftLowBar := bar_index
+    if crossBackDn
+        lastLeftUpBar := bar_index
+    if ctrUp
+        lastCtrUpBar := bar_index
+    if ctrDn
+        lastCtrDnBar := bar_index
+// Optional sigma readout from VOL +1 sigma (information only, never a target or a size)
+float sUnit = sig1Src - ctrSrc
+bool sigmaLinked = sig1Src != close and sUnit > 0
+float kSig = sigmaLinked ? (volSrc - ctrSrc) / sUnit : na
+
+// Divergence on VOL vs REAL price pivots (confirmed divLen bars after the pivot; appears on a closed candle)
+float plV = ta.pivotlow(volSrc, divLen, divLen)
+float phV = ta.pivothigh(volSrc, divLen, divLen)
+var float lastPlVol = na
+var float lastPlPx  = na
+var float lastPhVol = na
+var float lastPhPx  = na
+var int   lastBullBar = -100000
+var int   lastBearBar = -100000
+bool bullDiv = false      // regular: price LL + VOL HL
+bool bearDiv = false      // regular: price HH + VOL LH
+bool bullHid = false      // hidden:  price HL + VOL LL (continuation)
+bool bearHid = false      // hidden:  price LH + VOL HH (continuation)
+if filterLinked and not na(plV)
+    float px = rL[divLen]
+    if not na(lastPlVol)
+        if px < lastPlPx and plV > lastPlVol
+            bullDiv := true
+        else if px > lastPlPx and plV < lastPlVol
+            bullHid := true
+    lastPlVol := plV
+    lastPlPx := px
+if filterLinked and not na(phV)
+    float px2 = rH[divLen]
+    if not na(lastPhVol)
+        if px2 > lastPhPx and phV < lastPhVol
+            bearDiv := true
+        else if px2 < lastPhPx and phV > lastPhVol
+            bearHid := true
+    lastPhVol := phV
+    lastPhPx := px2
+if bullDiv
+    lastBullBar := bar_index
+if bearDiv
+    lastBearBar := bar_index
+bool bullRecent = bar_index - lastBullBar <= divAge
+bool bearRecent = bar_index - lastBearBar <= divAge
+
+// ---------- E-trail bias (Andrew stream summary; colour is not readable, price-vs-trail proxy) ----------
+bool trailAbove = trailLinked and trailSrc > rC                    // "red above price": short bias
+bool trailBelow = trailLinked and trailSrc < rC
+bool nearTrail  = trailLinked and not na(rATR) and math.abs(rC - trailSrc) <= nearATR * rATR
+bool longBiasOK  = trailLinked and (trailBelow or (nearTrail and rC > rC[1]))
+bool shortBiasOK = trailLinked and (trailAbove or (nearTrail and rC < rC[1]))
+
+// ---------- Gray trail (chop) => stand aside. Colour is not a plot: flat-trail proxy or manual override ----------
+float flatRange = ta.highest(trailSrc, flatLen) - ta.lowest(trailSrc, flatLen)
+bool trailFlat = trailLinked and not na(rATR) and flatRange <= flatTol * rATR
+bool grayNow = snrOverride == "Gray" or (useGray and trailFlat)
+
+// ---------- Senior-TF trail side and flip (exit / invalidation anchor) ----------
+string snrTf = seniorTF == "4H" ? "240" : "D"
+bool snrNew = ta.change(time(snrTf)) != 0               // first chart bar of a new senior bar: previous senior bar just closed
+bool snrLinked = snrTrailSrc != close
+int snrCand = snrLinked ? (rC[1] > snrTrailSrc[1] ? 1 : rC[1] < snrTrailSrc[1] ? -1 : 0) : (seniorTF == "4H" ? p4 : pD)
+bool evalSnr = snrLinked ? snrNew : true                 // linked: only at senior-bar boundaries (closed data); proxy already closed-bar
+var int snrSide = 0
+bool snrFlip = false
+if evalSnr and snrCand != 0
+    if snrSide != 0 and snrCand != snrSide
+        snrFlip := true
+    snrSide := snrCand
+int snrDir = snrOverride == "Green" ? 1 : snrOverride == "Red" ? -1 : snrSide != 0 ? snrSide : (seniorTF == "4H" ? d4 : dD)
+string snrSrcTxt = snrOverride != "Auto" ? "manual" : snrLinked ? "trail" : "proxy"
+
+// ---------- Pullback: lower-TF trigger against the Daily phase / senior trail is NOT a LONG/SHORT ----------
+bool trigUp = crossBackUp or bullDiv
+bool trigDn = crossBackDn or bearDiv
+bool counterUp = filterLinked and trigUp and (dD == -1 or snrDir == -1)
+bool counterDn = filterLinked and trigDn and (dD == 1 or snrDir == 1)
+bool pullbackEvt = barstate.isconfirmed and not grayNow and (counterUp or counterDn)
+var int lastPbBar = -100000
+var int lastPbDir = 0
+if pullbackEvt
+    lastPbBar := bar_index
+    lastPbDir := counterUp ? 1 : -1
+bool pbRecent = bar_index - lastPbBar <= 3
+
+// ---------- Signal state: updates on CLOSED candles only (no repaint, no blinking) ----------
+var int sigState = 0
+string why = ""
+bool aligned = dD != 0 and dD == d4 and d4 == d1
+bool gate4L = d4 != 1 or dD == 1 or bullRecent     // 4H bottom needs bullish div or 1D alignment
+bool gate4S = d4 != -1 or dD == -1 or bearRecent   // 4H top mirrored
+int newSig = sigState
+if not filterLinked or not trailLinked
+    why := "inputs not linked (VOL / bands / Center Line / Trail CLEAN)"
+else if grayNow
+    why := "HSH_Trail gray (chop): stand aside"
+else if not aligned
+    why := pbRecent ? "PULLBACK against Daily phase / senior trail: not a LONG/SHORT" : "D / 4H / 1H not aligned"
+else if sigState == 0
+    if d1 == 1
+        if not trigUp
+            why := "waiting: VOL left LOWER (back above LowBand) or a bullish divergence, closed candle"
+        else if snrDir != 1
+            why := "PULLBACK: long trigger against senior trail / Daily phase"
+        else if not gate4L
+            why := "4H bottom without divergence or 1D alignment"
+        else if not longBiasOK
+            why := "trail above price (short bias)"
+        else if stretchedUp
+            why := "filter stretched at HighBand"
+        else
+            newSig := 1
+    else
+        if not trigDn
+            why := "waiting: VOL left UPPER (back below HighBand) or a bearish divergence, closed candle"
+        else if snrDir != -1
+            why := "PULLBACK: short trigger against senior trail / Daily phase"
+        else if not gate4S
+            why := "4H top without divergence or 1D alignment"
+        else if not shortBiasOK
+            why := "trail below price (long bias)"
+        else if stretchedDn
+            why := "filter stretched at LowBand"
+        else
+            newSig := -1
+else
+    why := "in signal"
+// exit / invalidation: ONLY the senior-TF trail turning against the signal (or gray / inputs lost). No fixed stops, no TP levels.
+if sigState != 0 and (snrDir == -sigState or grayNow or not filterLinked or not trailLinked)
+    newSig := 0
+if barstate.isconfirmed
+    sigState := newSig
+bool sigFire   = barstate.isconfirmed and sigState != 0 and sigState != sigState[1]
+bool sigOff    = barstate.isconfirmed and sigState == 0 and sigState[1] != 0
+bool trailExit = barstate.isconfirmed and sigOff and snrDir == -sigState[1]
+bool lossLong  = posSide == "Long"  and posEntry > 0 and rC < posEntry * (1 + feePct / 100)
+bool lossShort = posSide == "Short" and posEntry > 0 and rC > posEntry * (1 - feePct / 100)
+bool atLoss    = (sigState[1] == 1 and lossLong) or (sigState[1] == -1 and lossShort)
+
+string sigTxt = sigState == 1 ? "LONG" : sigState == -1 ? "SHORT" : pbRecent and not grayNow ? "PULLBACK " + arrow(lastPbDir) : "WAIT"
+color  sigCol = sigState == 1 ? color.new(#00b386, 0) : sigState == -1 ? color.new(#e53935, 0) : pbRecent and not grayNow ? color.new(#ff9800, 0) : color.new(color.gray, 0)
+
+// ---------- Fitted past (solid), E-trail, data-window plots ----------
+float fit = ta.alma(rC, fitLen, 0.85, 6)
+bool inPast = bar_index > last_bar_index - pastBars
+plot(showPast and inPast ? fit : na, "Fitted past", color.new(#00897b, 0), 3)
+color trailCol = rC > trailSrc ? color.new(#00b386, 0) : color.new(#e53935, 0)
+plot(showTrail and trailLinked ? trailSrc : na, "E-trail (proxy colour)", trailCol, 2, plot.style_stepline)
+plot(sigState, "Signal (1 long, -1 short, 0 wait)", display = display.data_window)
+plot(dD, "Daily dir", display = display.data_window)
+plot(d4, "4H dir", display = display.data_window)
+plot(d1, "1H dir", display = display.data_window)
+barcolor(colorBars ? (sigState == 1 ? color.new(#00b386, 0) : sigState == -1 ? color.new(#e53935, 0) : na) : na)
+// Divergence markers (confirmed bars only; drawn at the VOL pivot bar). Regular = x, hidden = triangle.
+bool cf = barstate.isconfirmed
+plotshape(bullDiv and cf, "Bullish regular divergence (x)", shape.xcross, location.belowbar, color.new(#00e676, 0), offset = -divLen, size = size.small, text = "div")
+plotshape(bearDiv and cf, "Bearish regular divergence (x)", shape.xcross, location.abovebar, color.new(#ff5252, 0), offset = -divLen, size = size.small, text = "div")
+plotshape(bullHid and cf, "Bullish hidden divergence (triangle)", shape.triangleup, location.belowbar, color.new(#00e676, 20), offset = -divLen, size = size.tiny, text = "hid")
+plotshape(bearHid and cf, "Bearish hidden divergence (triangle)", shape.triangledown, location.abovebar, color.new(#ff5252, 20), offset = -divLen, size = size.tiny, text = "hid")
+// VOL band events: entered = prepare (no signal); left = confirmation (a signal only if aligned)
+plotshape(enteredLower and cf, "Entered LOWER: prepare BUY", shape.circle, location.belowbar, color.new(color.aqua, 30), size = size.tiny)
+plotshape(enteredUpper and cf, "Entered UPPER: prepare SELL", shape.circle, location.abovebar, color.new(color.orange, 30), size = size.tiny)
+plotshape(crossBackUp and cf, "Left LOWER: BUY confirmation", shape.arrowup, location.belowbar, color.new(#00b386, 30), size = size.tiny)
+plotshape(crossBackDn and cf, "Left UPPER: SELL confirmation", shape.arrowdown, location.abovebar, color.new(#e53935, 30), size = size.tiny)
+
+// ---------- Pivots for the fallback timing (real price) ----------
+float phP = ta.pivothigh(rH, pivLen, pivLen)
+float plP = ta.pivotlow(rL, pivLen, pivLen)
+var array<int> pivBars = array.new<int>()
+var int lastPivType = 0
+if not na(phP)
+    pivBars.push(bar_index - pivLen)
+    lastPivType := 1
+if not na(plP)
+    pivBars.push(bar_index - pivLen)
+    lastPivType := -1
+if pivBars.size() > 12
+    pivBars.shift()
+
+// ---------- Pullback + senior flip markers (closed bars only) ----------
+if showSigs and pullbackEvt
+    label.new(bar_index, counterUp ? rL : rH, "PULLBACK " + arrow(counterUp ? 1 : -1), style = counterUp ? label.style_label_up : label.style_label_down,
+         color = color.new(#ff9800, 20), textcolor = color.white, size = size.tiny)
+if showSigs and snrFlip and barstate.isconfirmed and snrOverride == "Auto"
+    label.new(bar_index, snrSide == 1 ? rL : rH, "SENIOR TRAIL FLIP " + arrow(snrSide) + " (" + seniorTF + ", " + snrSrcTxt + ")\nEXIT / invalidation of opposite signals",
+         style = snrSide == 1 ? label.style_label_up : label.style_label_down, color = color.new(color.purple, 20), textcolor = color.white, size = size.tiny)
+
+// ---------- Confirmed signal boxes (Fraktil look; the number is the confirm-bar close, not a target) ----------
+if showSigs and sigFire
+    bool isBuy = sigState == 1
+    box.new(bar_index, isBuy ? rL : rH + 1.2 * nz(rATR), bar_index + 6, isBuy ? rL - 1.2 * nz(rATR) : rH,
+         border_color = isBuy ? color.new(#00b386, 0) : color.new(#e53935, 0), bgcolor = isBuy ? color.new(#00b386, 75) : color.new(#e53935, 75),
+         text = (isBuy ? "BUY" : "SELL") + "\nclose " + str.tostring(rC, format.mintick) + " (not a target)", text_color = color.white, text_size = size.tiny)
+if showSigs and sigOff
+    label.new(bar_index, rH, trailExit ? (atLoss ? "HOLD (at loss)" : "EXIT") : "WAIT", style = label.style_label_down,
+         color = color.new(color.gray, 30), textcolor = color.white, size = size.tiny)
+
+// ---------- Projection (last bar only): timing from forecast legs / fallback, size from price ----------
+var array<box>      zBoxes  = array.new<box>()
+var array<label>    pLabels = array.new<label>()
+var array<polyline> pLines  = array.new<polyline>()
+var box invBox = na
+bool usedFallback = false
+if barstate.islast
+    for b in zBoxes
+        box.delete(b)
+    array.clear(zBoxes)
+    for l in pLabels
+        label.delete(l)
+    array.clear(pLabels)
+    for pl in pLines
+        polyline.delete(pl)
+    array.clear(pLines)
+    box.delete(invBox)
+
+    // legs in CHART bars (signed): remaining forecast legs from now, else fallback
+    array<int> lens = array.new<int>()
+    array<int> sgns = array.new<int>()
+    if str.length(legsA) > 0 and anchor1 > 0 and offH >= 0
+        array<string> parts = str.split(legsA, ",")
+        int acc = 0
+        for p in parts
+            float v = str.tonumber(str.replace_all(p, " ", ""))
+            if not na(v)
+                int n = int(math.abs(v))
+                int en = acc + n
+                if n > 0 and en > offH
+                    int remaining = en - math.max(acc, offH)
+                    array.push(lens, math.max(1, int(math.round(remaining * bph))))
+                    array.push(sgns, v > 0 ? 1 : -1)
+                acc += n
+    if array.size(lens) == 0 and useFallback and pivBars.size() >= 3
+        float gsum = 0.0
+        int gcnt = 0
+        for i = math.max(1, pivBars.size() - 4) to pivBars.size() - 1
+            gsum += pivBars.get(i) - pivBars.get(i - 1)
+            gcnt += 1
+        int L = gcnt > 0 ? int(math.max(6, math.min(80, math.round(gsum / gcnt)))) : 24
+        int sg0 = lastPivType == 1 ? -1 : 1
+        for i = 0 to fbLegs - 1
+            array.push(lens, i == 0 ? math.max(3, L - (bar_index - pivBars.last())) : L)
+            array.push(sgns, i % 2 == 0 ? sg0 : -sg0)
+        usedFallback := true
+
+    if showPath and array.size(lens) > 0 and not na(rATR)
+        array<chart.point> pts = array.new<chart.point>()
+        float y = rC
+        int x0 = bar_index
+        int total = 0
+        pts.push(chart.point.from_index(x0, y))
+        for i = 0 to array.size(lens) - 1
+            int n = math.min(array.get(lens, i), maxAhead - total)
+            if n <= 0
+                break
+            int sg = array.get(sgns, i)
+            float str0 = neutralF
+            if filterLinked
+                if (sg == 1 and stretchedUp) or (sg == -1 and stretchedDn)
+                    str0 := againstF
+                else if fState == sg
+                    str0 := 1.0
+            float cap = na(swingRange) ? 1e10 : swingCap * swingRange
+            float legSz = math.min(legMult * rATR * math.sqrt(n), cap) * str0
+            float y2 = y + sg * legSz
+            float w = zoneMult * rATR * math.sqrt(n)
+            zBoxes.push(box.new(x0 + total, math.max(y, y2) + w, x0 + total + n, math.min(y, y2) - w,
+                 border_color = color.new(#00b386, 85), bgcolor = color.new(#00b386, 92)))
+            int steps = math.max(2, math.min(8, n))
+            for j = 1 to steps
+                float t = j / float(steps)
+                float e = (1 - math.cos(math.pi * t)) / 2        // eased: flat at the turns
+                pts.push(chart.point.from_index(x0 + total + int(math.round(n * t)), y + (y2 - y) * e))
+            total += n
+            y := y2
+            if showTurns
+                bool buyTurn = sg == -1                          // a down leg ending = BUY turn
+                int tMs = int(time + total * tfMs)
+                zBoxes.push(box.new(x0 + total - 1, y + 0.5 * rATR, x0 + total + 2, y - 0.5 * rATR,
+                     border_color = buyTurn ? color.new(#00b386, 20) : color.new(#e53935, 20),
+                     bgcolor = buyTurn ? color.new(#00b386, 80) : color.new(#e53935, 80),
+                     text = (buyTurn ? "BUY turn\n" : "SELL turn\n") + "~" + str.format_time(tMs, "dd MMM HH:mm", tz) + " · projected",
+                     text_color = buyTurn ? color.new(#00796b, 0) : color.new(#c62828, 0), text_size = size.tiny))
+        pLines.push(polyline.new(pts, curved = true, line_color = color.new(#00897b, 0), line_style = line.style_dashed, line_width = 2))
+        string cap2 = usedFallback ? "FALLBACK path: timing from price pivots, not Elcaro" : "timing from Elcaro forecast, size from price volatility"
+        pLabels.push(label.new(bar_index, rC, cap2 + "\nas of " + str.format_time(time_close, "EEE dd MMM HH:mm", tz),
+             style = label.style_label_left, color = color.new(color.white, 100), textcolor = color.new(#00897b, 0), size = size.tiny))
+
+    if showInv and trailLinked and not na(rATR)
+        bool longSide = sigState == 1 or (sigState == 0 and rC >= trailSrc)
+        float top = longSide ? trailSrc : trailSrc + invMult * rATR
+        float bot = longSide ? trailSrc - invMult * rATR : trailSrc
+        invBox := box.new(bar_index - 24, top, bar_index + 48, bot, border_color = color.new(#e53935, 60),
+             bgcolor = color.new(#e53935, 85), text = longSide ? "invalidation: close below trail" : "invalidation: close above trail",
+             text_color = color.new(#e53935, 0), text_size = size.tiny)
+
+// ---------- Badge ----------
+var table badge = table.new(position.top_right, 2, 10, border_width = 1)
+if showBadge and barstate.islast
+    table.cell(badge, 0, 0, "SIGNAL", text_color = color.white, bgcolor = color.new(color.black, 20), text_size = size.small)
+    table.cell(badge, 1, 0, sigTxt, text_color = color.white, bgcolor = sigCol, text_size = size.small)
+    table.cell(badge, 0, 1, "D", text_size = size.small)
+    table.cell(badge, 1, 1, arrow(dD) + " · " + sD, text_size = size.small)
+    table.cell(badge, 0, 2, "4H", text_size = size.small)
+    table.cell(badge, 1, 2, arrow(d4) + " · " + s4, text_size = size.small)
+    table.cell(badge, 0, 3, "1H", text_size = size.small)
+    table.cell(badge, 1, 3, arrow(d1) + " · " + s1, text_size = size.small)
+    table.cell(badge, 0, 4, "Trail", text_size = size.small)
+    table.cell(badge, 1, 4, not trailLinked ? "not linked" : grayNow ? "GRAY (chop): stand aside" : (trailAbove ? "above price (short bias)" : "below price"), text_size = size.small)
+    table.cell(badge, 0, 5, "Senior " + seniorTF, text_size = size.small)
+    table.cell(badge, 1, 5, arrow(snrDir) + " · " + snrSrcTxt + (snrFlip ? " · FLIP" : ""), text_size = size.small)
+    string volTxt = not filterLinked ? "not linked" : volSrc <= loSrc ? "in LOWER (prepare BUY)" : volSrc >= hiSrc ? "in UPPER (prepare SELL)" :
+         bar_index - lastLeftLowBar <= 3 ? "left LOWER (BUY confirm)" : bar_index - lastLeftUpBar <= 3 ? "left UPPER (SELL confirm)" : fState == 1 ? "above centre" : fState == -1 ? "below centre" : "at centre"
+    string ctrTxt = bar_index - lastCtrUpBar <= divAge and lastCtrUpBar > lastCtrDnBar ? " · centre cross UP (phase bullish shift)" :
+         bar_index - lastCtrDnBar <= divAge and lastCtrDnBar > lastCtrUpBar ? " · centre cross DOWN (phase bearish shift)" : ""
+    table.cell(badge, 0, 6, "VOL", text_size = size.small)
+    table.cell(badge, 1, 6, volTxt + ctrTxt, text_size = size.small)
+    string zoneTxt = not sigmaLinked ? "n/a (link VOL +1 sigma)" : math.abs(kSig) >= 3 ? "sigma3" : math.abs(kSig) >= 2 ? "sigma2" : math.abs(kSig) >= 1 ? "sigma1" : "inside sigma1"
+    table.cell(badge, 0, 7, "Sigma", text_size = size.small)
+    table.cell(badge, 1, 7, sigmaLinked ? str.tostring(kSig, "#.0") + " σ · " + zoneTxt + (kSig < 0 ? " (BUY side, info)" : kSig > 0 ? " (SELL side, info)" : "") : zoneTxt, text_size = size.small)
+    table.cell(badge, 0, 8, "Timing", text_size = size.small)
+    table.cell(badge, 1, 8, usedFallback ? "FALLBACK (pivots)" : str.length(legsA) > 0 and anchor1 > 0 ? "Elcaro FM legs" : "no legs set", text_size = size.small)
+    string note = sigState == 0 ? why : "exit = senior " + seniorTF + " trail flip (no stops / TP levels)"
+    if str.length(legsB) > 0 and fB != 0 and f1 != 0 and fB != f1
+        note := note + " · FM A/B disagree"
+    if chart.is_heikinashi
+        note := note + " · HA chart: prices use regular candles"
+    table.cell(badge, 0, 9, "Note", text_size = size.tiny)
+    table.cell(badge, 1, 9, note, text_size = size.tiny)
+
+// ---------- Alerts: alert() on a confirmed bar close (once per close) + alertcondition() definitions.
+// Creating alerts in TradingView needs Mohamed's separate approval. This script does not create them.
+string tStr = str.format_time(time_close, "EEE dd MMM HH:mm", "Asia/Dubai") + " Dubai"
+string brk  = "D " + arrow(dD) + " (" + sD + ") · 4H " + arrow(d4) + " (" + s4 + ") · 1H " + arrow(d1) + " (" + s1 + ")"
+if sigFire
+    alert(sigTxt + " · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nConfirmed on a closed candle. Invalidation: senior " + seniorTF + " trail flip against the signal → WAIT. Not an order.", alert.freq_once_per_bar_close)
+if sigOff
+    alert((trailExit ? (atLoss ? "HOLD · senior trail flipped but position is at a loss - not closing" : "EXIT · senior-TF trail flipped against the signal (closed candle)") : "WAIT · not aligned / gray trail / inputs lost") +
+         " · " + syminfo.ticker + " · " + tStr + "\n" + brk, alert.freq_once_per_bar_close)
+if pullbackEvt and not sigFire and not sigOff
+    alert("PULLBACK " + arrow(lastPbDir) + " · " + syminfo.ticker + " · " + tStr + "\n" + brk + "\nLower-TF trigger against the Daily phase / senior trail. Not a LONG/SHORT. Confirmed on a closed candle.", alert.freq_once_per_bar_close)
+
+alertcondition(sigFire and sigState == 1,  "Elcaro Fractal LONG",  "LONG · {{ticker}} · D/4H/1H aligned up · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(sigFire and sigState == -1, "Elcaro Fractal SHORT", "SHORT · {{ticker}} · D/4H/1H aligned down · confirmed on a closed candle · {{time}} (UTC; Dubai = +4h) · not an order")
+alertcondition(sigOff and not trailExit,   "Elcaro Fractal WAIT",  "WAIT · {{ticker}} · not aligned / gray trail / inputs lost · {{time}} (UTC; Dubai = +4h)")
+alertcondition(trailExit,                  "Elcaro Fractal senior trail flip / HOLD", "Senior-TF trail flipped against the signal (closed candle) · {{ticker}} · {{time}} (UTC; Dubai = +4h) · EXIT only if in profit: never close at a loss, check entry")
+alertcondition(pullbackEvt,                "Elcaro Fractal PULLBACK", "PULLBACK · {{ticker}} · lower-TF trigger against the Daily phase / senior trail · not a LONG/SHORT · {{time}} (UTC; Dubai = +4h)")
+alertcondition(enteredLower and barstate.isconfirmed, "Elcaro Fractal prepare BUY (entered LOWER)", "Prepare BUY · VOL entered LOWER band · no signal yet · {{ticker}} · {{time}} (UTC; Dubai = +4h)")
+alertcondition(enteredUpper and barstate.isconfirmed, "Elcaro Fractal prepare SELL (entered UPPER)", "Prepare SELL · VOL entered UPPER band · no signal yet · {{ticker}} · {{time}} (UTC; Dubai = +4h)")
+alertcondition((bullDiv or bearDiv or bullHid or bearHid) and barstate.isconfirmed, "Elcaro Fractal divergence confirmed", "Divergence confirmed on a closed candle (regular x / hidden triangle) · {{ticker}} · {{time}} (UTC; Dubai = +4h)")
